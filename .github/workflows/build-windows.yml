@@ -1,0 +1,33 @@
+name: Windows installer
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'installer/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/build-windows.yml'
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+      - name: Build release app
+        run: cargo build --release
+      - name: Build installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\entre-linhas.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Entre-Linhas-Installer-Windows
+          path: dist/Entre-Linhas-Setup.exe
+          if-no-files-found: error
+          retention-days: 30
