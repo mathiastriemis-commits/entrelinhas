@@ -1,16 +1,32 @@
 # Entre Linhas — Rust desktop
 
-Aplicativo desktop nativo em Rust para criar realidades alternativas como um grafo rizomático. A interface visual segue o SVG do projeto: fundo creme `#FCF6B8`, barras pretas, controles coloridos e estrelas com a paleta do desenho. Mantém nós arrastáveis, conexões múltiplas, distâncias relativas à linha principal, timelines por realidade e salvamento local. O mapa inclui modos 2D, 2.5D, 3D e faces X–Y/X–Z/Z–Y, grade com coordenadas sem limite fixo, zoom, tela cheia e movimento por setas nas vistas de face.
+Aplicativo desktop nativo em Rust para criar realidades alternativas como um grafo rizomático. A interface visual segue o SVG do projeto: fundo creme `#FCF6B8`, barras pretas, controles coloridos e estrelas com a paleta do desenho. Mantém nós arrastáveis, conexões múltiplas, distâncias relativas à linha principal, timelines por realidade e salvamento local. O mapa inclui modos 2D, 2.5D, 3D e faces X–Y/X–Z/Z–Y, grade com coordenadas sem limite fixo, zoom, tela cheia e movimento por setas nas vistas de face. A interface usa tipografia ampliada, controles de criação mais próximos e mensagem de salvamento compacta.
 
 ## Dados e privacidade
 
 O projeto grava o arquivo `mapa.json` na pasta de dados locais do usuário (`%LOCALAPPDATA%/EntreLinhas/mapa.json` no Windows). A conexão com Notion é opcional: quando você toca **Sincronizar Notion**, os dados do mapa são enviados ao banco pessoal **Entre Linhas — Realidades**. O token da integração é armazenado no Cofre de Credenciais do Windows, fora do código e do JSON do mapa.
+
+## Abrir sem iniciar pelo CMD
+
+Para configurar o uso diário por duplo clique, extraia a pasta do projeto para um local fixo no computador e dê dois cliques em `Configurar-Atalho.bat`. Na primeira execução, o script compila o app em modo release (ou atualiza a compilação), cria `Entre Linhas.lnk` na área de trabalho e abre o app. Depois, basta usar esse atalho: ele abre o executável diretamente, sem precisar rodar `cargo run` nem abrir o CMD.
+
+Mantenha a pasta do projeto no mesmo local depois de criar o atalho; se movê-la, rode o `Configurar-Atalho.bat` de novo para atualizar o atalho. O mapa e a credencial do Notion ficam fora da pasta do projeto e não são removidos por esse processo.
 
 ## Instalar como app no Windows
 
 O projeto inclui um instalador Inno Setup. Depois que ele for gerado, basta executar `Entre-Linhas-Setup.exe`; ele instala no perfil do usuário, cria atalho no menu Iniciar e oferece um atalho opcional na área de trabalho. O instalador não apaga `%LOCALAPPDATA%\EntreLinhas\mapa.json` nem a credencial salva no Cofre do Windows quando o app é atualizado ou removido.
 
 Para gerar o instalador sem abrir o PowerShell no uso diário, publique o código em um repositório GitHub, abra **Actions → Windows installer → Run workflow** e baixe o artefato `Entre-Linhas-Installer-Windows` quando o processo terminar. O arquivo `.exe` é produzido pela compilação no Windows; não foi possível gerá-lo nem testá-lo neste ambiente.
+
+## Atualizações do app desktop
+
+O app consulta a API pública de Releases deste repositório ao iniciar e também oferece **Verificar atualizações** no topo. Se houver uma versão posterior publicada, ele mostra o número da versão e abre o instalador oficial no navegador quando você escolhe baixar. A atualização não é silenciosa: feche o app e execute o instalador baixado para instalar por cima. Os dados em `%LOCALAPPDATA%\EntreLinhas\mapa.json` e a credencial do Notion no Cofre do Windows ficam fora da pasta do programa.
+
+**Primeira ativação:** o instalador de teste do Actions não é uma Release. A versão `0.2.0` deste código precisa ser publicada como primeira Release e instalada manualmente uma vez; a partir daí, o app consegue avisar sobre versões seguintes.
+
+Para publicar uma versão: aumente `version` em `Cargo.toml` seguindo SemVer, faça commit e push para `main`, crie uma tag Git correspondente (por exemplo `v0.2.0`) e envie essa tag (`git push origin v0.2.0`). O GitHub Actions compila o app e o instalador e publica `Entre-Linhas-Setup.exe` no GitHub Release. A tag sem `v` deve corresponder exatamente à versão do Cargo.toml. A versão em `Cargo.toml` deve ser maior que a release anterior.
+
+A instalação requer confirmação manual no Windows. O app não baixa nem executa atualizadores por conta própria.
 
 ## Compilar no Windows
 

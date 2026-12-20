@@ -1,16 +1,16 @@
 name: Windows installer
+
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
-    paths:
-      - 'src/**'
-      - 'assets/**'
-      - 'installer/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: write
+
 jobs:
   installer:
     runs-on: windows-latest
@@ -24,10 +24,24 @@ jobs:
         run: cargo build --release
       - name: Build installer
         shell: pwsh
-        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\entre-linhas.iss'
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $version = (cargo pkgid --quiet).Split('#')[-1].Split('@')[-1]
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($tagVersion -ne $version) { throw "A tag v$tagVersion deve corresponder ao Cargo.toml ($version)." }
+          }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$version" installer\entre-linhas.iss
       - uses: actions/upload-artifact@v4
         with:
           name: Entre-Linhas-Installer-Windows
           path: dist/Entre-Linhas-Setup.exe
           if-no-files-found: error
           retention-days: 30
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Entre Linhas ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/Entre-Linhas-Setup.exe

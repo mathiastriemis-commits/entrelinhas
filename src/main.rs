@@ -1,6 +1,6 @@
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
-use std::{collections::{HashMap, HashSet}, fs, path::PathBuf, time::Instant};
+use std::{collections::{HashMap, HashSet}, fs, path::PathBuf, sync::mpsc::{self, Receiver}, thread, time::Instant};
 
 const BG: Color32 = Color32::from_rgb(252, 246, 184);
 const INK: Color32 = Color32::from_rgb(0, 0, 0);
@@ -44,6 +44,10 @@ impl ViewMode {
     fn is_face(self)->bool { matches!(self,Self::XY|Self::XZ|Self::ZY) }
 }
 
+#[derive(Clone)]
+struct UpdateInfo { version: semver::Version, installer_url: String, release_url: String }
+type UpdateCheckMessage = Result<Option<UpdateInfo>, String>;
+
 struct App {
     realities: Vec<Reality>, links: Vec<Link>, selected: u64, next_id: u64,
     create_name: String, create_event: String, create_distance: u8, create_links: HashSet<u64>,
@@ -52,6 +56,8 @@ struct App {
     save_path: PathBuf, dirty: bool,
     notion_token_input: String, notion_setup_open: bool, notion_connected: bool,
     view_mode: ViewMode, zoom: f32, camera_center: [f32; 3], camera_yaw: f32, camera_pitch: f32, fullscreen: bool,
+    update_receiver: Receiver<UpdateCheckMessage>, update_checking: bool, update_info: Option<UpdateInfo>,
+    update_window_open: bool, update_message: String,
 }
 
 impl App {
@@ -62,18 +68,22 @@ impl App {
                 if saved.version == 1 && !saved.realities.is_empty() {
                     let mut app = Self::from_data(saved, save_path);
                     app.status = "Mapa carregado deste computador.".into();
+                    app.begin_update_check();
                     return app;
                 }
             }
         }
-        Self {
+        let mut app = Self {
             realities: vec![Reality { id: 0, name: "Linha Principal".into(), event: "Referência para comparar distâncias — não é a origem das outras realidades.".into(), distance: 0, main: true, x: 0.0, y: 0.0, z: 0.0, manual: true, timeline: vec![] }],
             links: vec![], selected: 0, next_id: 1,
             create_name: String::new(), create_event: String::new(), create_distance: 0, create_links: HashSet::new(),
             timeline_when: String::new(), timeline_title: String::new(), timeline_description: String::new(),
             detail_tab: DetailTab::Forma, drag_id: None, confirm_create: false, last_frame: Instant::now(), animation_start: Instant::now(),
             status: "Novo mapa · alterações salvas neste computador.".into(), save_path, dirty: true, notion_token_input: String::new(), notion_setup_open: false, notion_connected: Self::notion_token().is_ok(), view_mode: ViewMode::TwoD, zoom: 1.0, camera_center: [0.0;3], camera_yaw: -0.20, camera_pitch: -0.24, fullscreen: false,
-        }
+            update_receiver: mpsc::channel().1, update_checking:false, update_info:None, update_window_open:false, update_message:String::new(),
+        };
+        app.begin_update_check();
+        app
     }
     fn from_data(data: ProjectData, save_path: PathBuf) -> Self {
         let valid: HashSet<u64> = data.realities.iter().map(|r| r.id).collect();
@@ -83,7 +93,37 @@ impl App {
         Self { realities: data.realities, links, selected, next_id: data.next_id,
             create_name: String::new(), create_event: String::new(), create_distance: 0, create_links: HashSet::new(),
             timeline_when: String::new(), timeline_title: String::new(), timeline_description: String::new(),
-            detail_tab: DetailTab::Forma, drag_id: None, confirm_create: false, last_frame: Instant::now(), animation_start: Instant::now(), status: String::new(), save_path, dirty: false, notion_token_input: String::new(), notion_setup_open: false, notion_connected: Self::notion_token().is_ok(), view_mode: ViewMode::TwoD, zoom: 1.0, camera_center: center, camera_yaw: -0.20, camera_pitch: -0.24, fullscreen: false }
+            detail_tab: DetailTab::Forma, drag_id: None, confirm_create: false, last_frame: Instant::now(), animation_start: Instant::now(), status: String::new(), save_path, dirty: false, notion_token_input: String::new(), notion_setup_open: false, notion_connected: Self::notion_token().is_ok(), view_mode: ViewMode::TwoD, zoom: 1.0, camera_center: center, camera_yaw: -0.20, camera_pitch: -0.24, fullscreen: false,
+            update_receiver:mpsc::channel().1, update_checking:false, update_info:None, update_window_open:false, update_message:String::new() }
+    }
+    fn begin_update_check(&mut self) {
+        let (tx,rx)=mpsc::channel();self.update_receiver=rx;self.update_checking=true;self.update_message="Conferindo atualizações…".into();
+        thread::spawn(move||{let result=Self::check_latest_release();let _=tx.send(result);});
+    }
+    fn check_latest_release() -> UpdateCheckMessage {
+        const API:&str="https://api.github.com/repos/mathiastriemis-commits/entrelinhas/releases/latest";
+        let client=reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(12)).user_agent("Entre-Linhas-Desktop").build().map_err(|e|e.to_string())?;
+        let response=client.get(API).send().map_err(|e|e.to_string())?;
+        if response.status()==reqwest::StatusCode::NOT_FOUND { return Err("Ainda não há uma versão publicada no GitHub Releases.".into()); }
+        let status=response.status();let release:serde_json::Value=response.error_for_status().map_err(|e|format!("GitHub respondeu {status}: {e}"))?.json().map_err(|e|e.to_string())?;
+        let tag=release.get("tag_name").and_then(|v|v.as_str()).ok_or("A resposta do GitHub veio sem tag de versão")?;
+        let version=semver::Version::parse(tag.trim_start_matches('v')).map_err(|e|format!("Tag de versão inválida no GitHub ({tag}): {e}"))?;
+        let current=semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("CARGO_PKG_VERSION deve ser semver");
+        if version<=current{return Ok(None)}
+        let assets=release.get("assets").and_then(|v|v.as_array()).ok_or("A release ainda não tem instalador anexado")?;
+        let installer_url=assets.iter().find(|a|a.get("name").and_then(|v|v.as_str())==Some("Entre-Linhas-Setup.exe")).and_then(|a|a.get("browser_download_url")).and_then(|v|v.as_str()).ok_or("A release ainda não tem Entre-Linhas-Setup.exe")?.to_owned();
+        let release_url=release.get("html_url").and_then(|v|v.as_str()).unwrap_or("https://github.com/mathiastriemis-commits/entrelinhas/releases").to_owned();
+        Ok(Some(UpdateInfo{version,installer_url,release_url}))
+    }
+    fn poll_update_check(&mut self) {
+        if !self.update_checking{return}
+        match self.update_receiver.try_recv(){
+            Ok(Ok(Some(info)))=>{self.update_message=format!("Atualização {} disponível",info.version);self.update_info=Some(info);self.update_window_open=true;self.update_checking=false;}
+            Ok(Ok(None))=>{self.update_message="O Entre Linhas está atualizado.".into();self.update_checking=false;}
+            Ok(Err(error))=>{self.update_message=format!("Não consegui conferir atualizações: {error}");self.update_checking=false;}
+            Err(mpsc::TryRecvError::Empty)=>{}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.update_message="A verificação de atualizações foi interrompida.".into();self.update_checking=false;}
+        }
     }
     fn configure_font(ctx: &egui::Context) {
         let mut candidates = Vec::new();
@@ -102,6 +142,14 @@ impl App {
         fonts.font_data.insert("boris".to_owned(), egui::FontData::from_owned(bytes).into());
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "boris".to_owned());
         ctx.set_fonts(fonts);
+        let mut style=(*ctx.style()).clone();
+        style.text_styles.insert(egui::TextStyle::Body,FontId::proportional(17.0));
+        style.text_styles.insert(egui::TextStyle::Button,FontId::proportional(16.0));
+        style.text_styles.insert(egui::TextStyle::Small,FontId::proportional(14.0));
+        style.text_styles.insert(egui::TextStyle::Heading,FontId::proportional(25.0));
+        style.spacing.item_spacing=Vec2::new(6.0,4.0);
+        style.spacing.button_padding=Vec2::new(8.0,5.0);
+        ctx.set_style(style);
     }
     fn save(&mut self) {
         let data = ProjectData { version: 1, realities: self.realities.clone(), links: self.links.clone(), selected: self.selected, next_id: self.next_id };
@@ -110,7 +158,7 @@ impl App {
             let json = serde_json::to_vec_pretty(&data).map_err(std::io::Error::other)?;
             let temp = self.save_path.with_extension("json.tmp"); fs::write(&temp, json)?; fs::rename(temp, &self.save_path)?; Ok(())
         })();
-        self.status = match result { Ok(()) => format!("Salvo neste computador · {}", self.save_path.display()), Err(e) => format!("Falha ao salvar: {e}") };
+        self.status = match result { Ok(()) => "Salvo neste computador".into(), Err(e) => format!("Falha ao salvar: {e}") };
         self.dirty = false;
     }
     fn connections(&self, id: u64) -> usize { self.links.iter().filter(|e| e.a == id || e.b == id).count() }
@@ -388,7 +436,7 @@ impl App {
             let anchor=match axis {"X"=>[c[0]+step*3.0,c[1],c[2]],"Y"=>[c[0],c[1]+step*3.0,c[2]],_=>[c[0],c[1],c[2]+step*3.0]};let(ap,_)=self.project_point(anchor[0],anchor[1],anchor[2],rect);painter.text(ap,Align2::CENTER_CENTER,axis,FontId::proportional(14.0),color);
         }
         let(o,_)=self.project_point(0.0,0.0,0.0,rect);painter.circle_filled(o,3.5,INK);
-        let label_color=Color32::from_rgb(45,43,37);let font=FontId::monospace(10.0);
+        let label_color=Color32::from_rgb(45,43,37);let font=FontId::monospace(12.0);
         for (value,v) in label_x {let(p,_)=self.project_point(value,c[1],c[2],rect);painter.text(p+Vec2::new(0.0,12.0),Align2::CENTER_TOP,format!("{v:+}"),font.clone(),label_color);}
         for (value,v) in label_y {let(p,_)=self.project_point(c[0],value,c[2],rect);painter.text(p+Vec2::new(15.0,0.0),Align2::LEFT_CENTER,format!("{v:+}"),font.clone(),label_color);}
         for (value,v) in label_z {let(p,_)=self.project_point(c[0],c[1],value,rect);painter.text(p+Vec2::new(11.0,-8.0),Align2::LEFT_CENTER,format!("{v:+}"),font.clone(),label_color);}
@@ -397,7 +445,7 @@ impl App {
         for reality in &self.realities {let(pos,scale)=self.project_point(reality.x,reality.y,reality.z,rect);let(count,points,layers,color)=self.star_stats(reality.id);let radius=(15.0+count as f32*2.6)*scale;
             Self::draw_star(&painter,pos,radius,points,layers,color,angle+reality.id as f32*0.19,reality.id==self.selected);
             let label=if reality.main{format!("{} · Linha Principal",reality.name)}else{reality.name.clone()};painter.text(pos+Vec2::new(radius+8.0,-4.0),Align2::LEFT_BOTTOM,label,FontId::proportional(14.0*scale.max(0.7)),INK);
-            painter.text(pos+Vec2::new(radius+8.0,11.0),Align2::LEFT_TOP,format!("{count} laços"),FontId::proportional(10.0*scale.max(0.7)),INK);
+            painter.text(pos+Vec2::new(radius+8.0,11.0),Align2::LEFT_TOP,format!("{count} laços"),FontId::proportional(12.0*scale.max(0.8)),INK);
         }
         let pointer=response.interact_pointer_pos();
         if response.drag_started_by(egui::PointerButton::Primary) {if let Some(pos)=pointer {if let Some(n)=self.realities.iter().min_by(|a,b|{let(pa,_)=self.project_point(a.x,a.y,a.z,rect);let(pb,_)=self.project_point(b.x,b.y,b.z,rect);pa.distance(pos).total_cmp(&pb.distance(pos))}) {let(np,_)=self.project_point(n.x,n.y,n.z,rect);if np.distance(pos)<64.0 {self.selected=n.id;self.drag_id=Some(n.id);}}}}
@@ -424,33 +472,38 @@ impl App {
     fn creation_panel(&mut self, ui: &mut egui::Ui) {
         Self::black_bar(ui,"Cria uma nova realidade",|_|{});
         Self::panel_frame(ui, |ui| {
-            ui.columns(2, |cols| {
-                let left=&mut cols[0];
-                left.label(egui::RichText::new("Nome (opcional)").color(INK).size(16.0));
-                left.add(egui::TextEdit::singleline(&mut self.create_name).hint_text("Exemplo").background_color(BG));
-                left.add_space(4.0);
-                left.label(egui::RichText::new("Evento Nexus").color(INK).size(16.0));
-                left.add(egui::TextEdit::multiline(&mut self.create_event).desired_rows(2).hint_text("Exemplo").background_color(BG));
-                left.add_space(4.0);
-                left.label(egui::RichText::new("Distância").color(INK).size(16.0));
-                left.horizontal(|ui| { for (i,label) in ["Perto","Médio","Longe"].iter().enumerate() {
-                    let selected=self.create_distance as usize==i;
-                    let button=egui::Button::new(egui::RichText::new(*label).color(INK)).fill(if selected { ORANGE } else { BG }).stroke(Stroke::new(1.0_f32,INK));
-                    if ui.add(button).clicked(){self.create_distance=i as u8;}
-                }});
-                left.add_space(5.0);
-                left.label(egui::RichText::new("Conectar a quais realidades?").color(INK).size(15.0));
-                egui::ScrollArea::vertical().max_height(88.0).show(left, |ui| {
-                    for n in &self.realities { let mut checked=self.create_links.contains(&n.id); if ui.checkbox(&mut checked,&n.name).changed() { if checked { self.create_links.insert(n.id); } else { self.create_links.remove(&n.id); } } }
-                });
-                let right=&mut cols[1]; right.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("Tem certeza?").color(INK).size(17.0)); ui.add_space(8.0);
-                    let big=egui::Button::new(egui::RichText::new("Big\nBang!").color(PALE).size(30.0).strong()).fill(GREEN).stroke(Stroke::new(2.0_f32,INK)).min_size(Vec2::new(130.0,100.0));
-                    if ui.add(big).clicked(){if self.confirm_create { self.create_reality(); self.confirm_create=false; } else { self.confirm_create=true; self.status="Confirme no botão verde ou cancele em Ainda não.".into(); }}
-                    if ui.add(egui::Button::new(egui::RichText::new(if self.confirm_create {"Confirmar Big Bang"} else {"Ainda não"}).color(PALE).size(18.0)).fill(RED).stroke(Stroke::new(2.0_f32,INK)).min_size(Vec2::new(130.0,40.0))).clicked(){self.confirm_create=false;self.status="Criação cancelada · seus campos foram mantidos.".into();}
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing=Vec2::new(5.0,3.0);
+                let total=ui.available_width();
+                let action_width=170.0_f32.min(total*0.40).max(145.0);
+                let form_width=(total-action_width-8.0).max(120.0);
+                let panel_height=ui.available_height();
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(form_width,panel_height),egui::Layout::top_down(egui::Align::Min),|left|{
+                        left.label(egui::RichText::new("Nome (opcional)").color(INK).size(19.0));
+                        left.add(egui::TextEdit::singleline(&mut self.create_name).font(egui::TextStyle::Body).hint_text("Exemplo").background_color(BG));
+                        left.label(egui::RichText::new("Evento Nexus").color(INK).size(19.0));
+                        left.add(egui::TextEdit::multiline(&mut self.create_event).font(egui::TextStyle::Body).desired_rows(2).hint_text("Exemplo").background_color(BG));
+                        left.label(egui::RichText::new("Distância").color(INK).size(18.0));
+                        left.horizontal(|ui| {for (i,label) in ["Perto","Médio","Longe"].iter().enumerate(){
+                            let selected=self.create_distance as usize==i;
+                            let button=egui::Button::new(egui::RichText::new(*label).color(INK).size(16.0)).fill(if selected{ORANGE}else{BG}).stroke(Stroke::new(1.0_f32,INK));
+                            if ui.add(button).clicked(){self.create_distance=i as u8;}
+                        }});
+                        left.label(egui::RichText::new("Conectar a quais realidades?").color(INK).size(17.0));
+                        egui::ScrollArea::vertical().max_height(105.0).show(left,|ui|{
+                            for n in &self.realities {let mut checked=self.create_links.contains(&n.id);if ui.checkbox(&mut checked,egui::RichText::new(&n.name).size(16.0)).changed(){if checked{self.create_links.insert(n.id);}else{self.create_links.remove(&n.id);}}}
+                        });
+                    });
+                    ui.allocate_ui_with_layout(Vec2::new(action_width,panel_height),egui::Layout::top_down(egui::Align::Center),|right|{
+                        right.label(egui::RichText::new("Tem certeza?").color(INK).size(18.0));
+                        let big=egui::Button::new(egui::RichText::new("Big\nBang!").color(PALE).size(28.0).strong()).fill(GREEN).stroke(Stroke::new(2.0_f32,INK)).min_size(Vec2::new(action_width-12.0,92.0));
+                        if right.add(big).clicked(){if self.confirm_create{self.create_reality();self.confirm_create=false;}else{self.confirm_create=true;self.status="Confirme no botão verde ou cancele em Ainda não.".into();}}
+                        let cancel=egui::Button::new(egui::RichText::new(if self.confirm_create{"Confirmar Big Bang"}else{"Ainda não"}).color(PALE).size(16.0)).fill(RED).stroke(Stroke::new(2.0_f32,INK)).min_size(Vec2::new(action_width-12.0,42.0));
+                        if right.add(cancel).clicked(){self.confirm_create=false;self.status="Criação cancelada · seus campos foram mantidos.".into();}
+                    });
                 });
             });
-            ui.label(egui::RichText::new(&self.status).color(MUTED).small());
         });
     }
     fn details_panel(&mut self, ui: &mut egui::Ui) {
@@ -465,10 +518,10 @@ impl App {
                 left.add_space(6.0); left.label(egui::RichText::new(event).color(INK).size(15.0));
                 left.add_space(8.0);
                 left.label(egui::RichText::new(format!("{points} pontas {order} · {count} laços · {layers} {}",if layers==1{"camada"}else{"camadas"})).color(MUTED).small());
-                left.add_space(12.0);
+                left.add_space(6.0);
                 for (tab,label,color) in [(DetailTab::Forma,"Forma",CORAL),(DetailTab::Timeline,"Linha do Tempo",ORANGE),(DetailTab::Conexoes,"Conexões",GREEN)] {
                     let selected=self.detail_tab==tab;
-                    let button=egui::Button::new(egui::RichText::new(label).color(INK).size(15.0).strong()).fill(color).stroke(Stroke::new(if selected {2.0_f32}else{1.0_f32},INK)).min_size(Vec2::new(130.0,38.0));
+                    let button=egui::Button::new(egui::RichText::new(label).color(INK).size(17.0).strong()).fill(color).stroke(Stroke::new(if selected {2.0_f32}else{1.0_f32},INK)).min_size(Vec2::new(130.0,42.0));
                     if left.add(button).clicked(){self.detail_tab=tab;}
                 }
                 let right=&mut cols[1];
@@ -510,6 +563,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
+        self.poll_update_check();
         if self.fullscreen && ctx.input(|i|i.key_pressed(egui::Key::Escape)){self.fullscreen=false;ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));}
         if self.view_mode.is_face() && !ctx.wants_keyboard_input() {
             let (dir,shift)=ctx.input(|i| {
@@ -532,9 +586,21 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(10,8))).show(ctx,|ui|{
             egui::Frame::new().fill(INK).inner_margin(egui::Margin::symmetric(12,8)).show(ui,|ui|{ui.horizontal(|ui|{
                 ui.label(egui::RichText::new("ENTRE LINHAS").color(PALE).size(23.0).strong());ui.label(egui::RichText::new("Atlas de realidades").color(PALE));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button(egui::RichText::new("Sincronizar Notion").color(INK)).clicked(){self.sync_notion();}if ui.button(egui::RichText::new(if self.notion_connected{"Notion ⚙"}else{"Conectar Notion"}).color(INK)).clicked(){self.notion_setup_open=true;}if ui.button(egui::RichText::new("Salvar agora").color(INK)).clicked(){self.dirty=true;self.save();}ui.label(egui::RichText::new(&self.status).color(PALE).small());});
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.button(egui::RichText::new(if self.update_info.is_some(){"Atualização disponível"}else if self.update_checking{"Verificando…"}else{"Verificar atualizações"}).color(INK)).clicked(){self.update_window_open=true;if self.update_info.is_none()&&!self.update_checking{self.begin_update_check();}}if ui.button(egui::RichText::new("Sincronizar Notion").color(INK)).clicked(){self.sync_notion();}if ui.button(egui::RichText::new(if self.notion_connected{"Notion ⚙"}else{"Conectar Notion"}).color(INK)).clicked(){self.notion_setup_open=true;}if ui.button(egui::RichText::new("Salvar agora").color(INK)).clicked(){self.dirty=true;self.save();}ui.label(egui::RichText::new(&self.status).color(PALE).size(14.0));});
             });});
         });
+        if self.update_window_open {
+            egui::Window::new("Atualização do Entre Linhas").collapsible(false).resizable(false).show(ctx,|ui|{
+                if let Some(info)=self.update_info.as_ref(){
+                    ui.heading(format!("A versão {} está disponível",info.version));
+                    ui.label(format!("Versão instalada: {}",env!("CARGO_PKG_VERSION")));
+                    ui.label("O download abre no navegador. Depois de baixar, feche o Entre Linhas e execute o instalador para atualizar. Seus dados locais e a credencial do Notion ficam separados do programa.");
+                    if ui.button("Baixar instalador").clicked(){ctx.open_url(egui::OpenUrl::new_tab(info.installer_url.clone()));}
+                    ui.hyperlink_to("Ver notas e releases",&info.release_url);
+                }else{ui.label(&self.update_message);}
+                if ui.button("Fechar").clicked(){self.update_window_open=false;}
+            });
+        }
         if self.notion_setup_open {
             egui::Window::new("Conectar ao Notion") .collapsible(false).resizable(false).show(ctx,|ui|{
                 ui.label("1. Crie uma integração interna e habilite leitura e escrita de conteúdo.");
