@@ -1,6 +1,6 @@
 #define MyAppName "Entre Linhas"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 #define MyAppPublisher "Mathias"
 #define MyAppExeName "entre-linhas.exe"
