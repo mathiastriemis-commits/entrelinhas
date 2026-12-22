@@ -22,9 +22,9 @@ Para gerar o instalador sem abrir o PowerShell no uso diário, publique o códig
 
 O app consulta a API pública de Releases deste repositório ao iniciar e também oferece **Verificar atualizações** no topo. Se houver uma versão posterior publicada, ele mostra o número da versão e abre o instalador oficial no navegador quando você escolhe baixar. A atualização não é silenciosa: feche o app e execute o instalador baixado para instalar por cima. Os dados em `%LOCALAPPDATA%\EntreLinhas\mapa.json` e a credencial do Notion no Cofre do Windows ficam fora da pasta do programa.
 
-**Primeira ativação:** o instalador de teste do Actions não é uma Release. A primeira versão com atualização foi `0.2.0`; para corrigir a abertura do CMD, a próxima atualização é `0.2.1`.
+**Primeira ativação:** o instalador de teste do Actions não é uma Release. A partir da versão `0.2.2`, você pode editar nome, Evento Nexus e distância de cada realidade, além de excluir realidades (exceto a Linha Principal). Ao excluir, os laços ligados também são removidos.
 
-Para publicar uma versão: aumente `version` em `Cargo.toml` seguindo SemVer, faça commit e push para `main`, crie uma tag Git correspondente (por exemplo `v0.2.1`) e envie essa tag (`git push origin v0.2.1`). O GitHub Actions compila o app e o instalador e publica `Entre-Linhas-Setup.exe` no GitHub Release. A tag sem `v` deve corresponder exatamente à versão do Cargo.toml. A versão em `Cargo.toml` deve ser maior que a release anterior.
+Para publicar uma versão: aumente `version` em `Cargo.toml` seguindo SemVer, faça commit e push para `main`, crie uma tag Git correspondente (por exemplo `v0.2.2`) e envie essa tag (`git push origin v0.2.2`). O GitHub Actions compila o app e o instalador e publica `Entre-Linhas-Setup.exe` no GitHub Release. A tag sem `v` deve corresponder exatamente à versão do Cargo.toml. A versão em `Cargo.toml` deve ser maior que a release anterior.
 
 A instalação requer confirmação manual no Windows. O app não baixa nem executa atualizadores por conta própria.
 

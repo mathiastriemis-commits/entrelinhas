@@ -58,6 +58,7 @@ struct App {
     save_path: PathBuf, dirty: bool,
     notion_token_input: String, notion_setup_open: bool, notion_connected: bool,
     view_mode: ViewMode, zoom: f32, camera_center: [f32; 3], camera_yaw: f32, camera_pitch: f32, fullscreen: bool,
+    editing_reality: bool, edit_name: String, edit_event: String, edit_distance: u8, confirm_delete: bool,
     update_receiver: Receiver<UpdateCheckMessage>, update_checking: bool, update_info: Option<UpdateInfo>,
     update_window_open: bool, update_message: String,
 }
@@ -82,6 +83,7 @@ impl App {
             timeline_when: String::new(), timeline_title: String::new(), timeline_description: String::new(),
             detail_tab: DetailTab::Forma, drag_id: None, confirm_create: false, last_frame: Instant::now(), animation_start: Instant::now(),
             status: "Novo mapa · alterações salvas neste computador.".into(), save_path, dirty: true, notion_token_input: String::new(), notion_setup_open: false, notion_connected: Self::notion_token().is_ok(), view_mode: ViewMode::TwoD, zoom: 1.0, camera_center: [0.0;3], camera_yaw: -0.20, camera_pitch: -0.24, fullscreen: false,
+            editing_reality:false, edit_name:String::new(), edit_event:String::new(), edit_distance:0, confirm_delete:false,
             update_receiver: mpsc::channel().1, update_checking:false, update_info:None, update_window_open:false, update_message:String::new(),
         };
         app.begin_update_check();
@@ -96,6 +98,7 @@ impl App {
             create_name: String::new(), create_event: String::new(), create_distance: 0, create_links: HashSet::new(),
             timeline_when: String::new(), timeline_title: String::new(), timeline_description: String::new(),
             detail_tab: DetailTab::Forma, drag_id: None, confirm_create: false, last_frame: Instant::now(), animation_start: Instant::now(), status: String::new(), save_path, dirty: false, notion_token_input: String::new(), notion_setup_open: false, notion_connected: Self::notion_token().is_ok(), view_mode: ViewMode::TwoD, zoom: 1.0, camera_center: center, camera_yaw: -0.20, camera_pitch: -0.24, fullscreen: false,
+            editing_reality:false, edit_name:String::new(), edit_event:String::new(), edit_distance:0, confirm_delete:false,
             update_receiver:mpsc::channel().1, update_checking:false, update_info:None, update_window_open:false, update_message:String::new() }
     }
     fn begin_update_check(&mut self) {
@@ -177,6 +180,31 @@ impl App {
         for other in selected_links { if !self.has_link(id, other) { self.links.push(Link { a: id, b: other }); } }
         self.selected = id; self.confirm_create=false; self.create_name.clear(); self.create_event.clear(); self.create_distance = 0; self.detail_tab = DetailTab::Forma;
         self.dirty = true; self.status = format!("{name} criada com Big Bang! Salvo neste computador.");
+    }
+    fn begin_edit_reality(&mut self) {
+        if let Some(reality)=self.realities.iter().find(|r|r.id==self.selected) {
+            self.edit_name=reality.name.clone();self.edit_event=reality.event.clone();self.edit_distance=reality.distance;
+            self.editing_reality=true;self.confirm_delete=false;
+        }
+    }
+    fn save_reality_edit(&mut self) {
+        let name=self.edit_name.trim().to_owned();let event=self.edit_event.trim().to_owned();
+        if name.is_empty() || event.is_empty() {self.status="Preencha o nome e o Evento Nexus antes de salvar.".into();return;}
+        if let Some(reality)=self.realities.iter_mut().find(|r|r.id==self.selected) {
+            reality.name=name;reality.event=event;
+            if !reality.main {reality.distance=self.edit_distance.min(2);}
+        }
+        self.editing_reality=false;self.dirty=true;self.status="Realidade atualizada e salva neste computador.".into();
+    }
+    fn delete_selected_reality(&mut self) {
+        let Some(idx)=self.realities.iter().position(|r|r.id==self.selected) else{return;};
+        if self.realities[idx].main {self.confirm_delete=false;self.status="A Linha Principal é protegida e não pode ser excluída.".into();return;}
+        let removed=self.realities.remove(idx);let removed_id=removed.id;
+        self.links.retain(|link|link.a!=removed_id && link.b!=removed_id);
+        self.selected=self.realities.iter().find(|r|r.main).or_else(||self.realities.first()).map(|r|r.id).unwrap_or(0);
+        if let Some(current)=self.realities.iter().find(|r|r.id==self.selected){self.camera_center=[current.x,current.y,current.z];}
+        self.editing_reality=false;self.confirm_delete=false;self.detail_tab=DetailTab::Forma;self.dirty=true;
+        self.status=format!("{} foi excluída; seus laços também foram removidos.",removed.name);
     }
     fn add_timeline_event(&mut self) {
         if self.timeline_when.trim().is_empty() || self.timeline_title.trim().is_empty() || self.timeline_description.trim().is_empty() {
@@ -530,10 +558,39 @@ impl App {
                 Self::black_bar(right,"Informações da Realidade",|ui| { ui.label(egui::RichText::new(&name).color(PALE).size(14.0)); });
                 match self.detail_tab {
                     DetailTab::Forma => Self::panel_frame(right,|ui| {
-                        ui.label(egui::RichText::new(&name).color(INK).size(19.0).strong());
-                        ui.label(egui::RichText::new(if self.realities[idx].main {"Linha Principal · referência comparativa".to_owned()} else {format!("Distância: {}",["Perto","Médio","Longe"][self.realities[idx].distance.min(2) as usize])}).color(MUTED));
-                        ui.label(egui::RichText::new(format!("Cor da estrela: {}",COLOR_NAMES[count.min(6)])).color(PALETTE[count.min(6)]));
-                        ui.label(egui::RichText::new("A estrela cresce, ganha pontas e muda de cor conforme os laços.").color(INK));
+                        if self.editing_reality {
+                            ui.heading(egui::RichText::new("Editar realidade").color(INK));
+                            ui.label("Nome");ui.add(egui::TextEdit::singleline(&mut self.edit_name).background_color(BG));
+                            ui.label("Evento Nexus");ui.add(egui::TextEdit::multiline(&mut self.edit_event).desired_rows(3).background_color(BG));
+                            if !self.realities[idx].main {
+                                ui.label("Distância da Linha Principal");
+                                ui.horizontal(|ui|{for (i,label) in ["Perto","Médio","Longe"].iter().enumerate(){
+                                    let selected=self.edit_distance as usize==i;
+                                    let button=egui::Button::new(egui::RichText::new(*label).color(INK)).fill(if selected{ORANGE}else{BG}).stroke(Stroke::new(1.0_f32,INK));
+                                    if ui.add(button).clicked(){self.edit_distance=i as u8;}
+                                }});
+                            } else {ui.label("A Linha Principal permanece como referência do mapa.");}
+                            ui.horizontal(|ui|{
+                                if ui.button("Salvar alterações").clicked(){self.save_reality_edit();}
+                                if ui.button("Cancelar edição").clicked(){self.editing_reality=false;self.status="Edição cancelada.".into();}
+                            });
+                        } else {
+                            ui.label(egui::RichText::new(&name).color(INK).size(19.0).strong());
+                            ui.label(egui::RichText::new(if self.realities[idx].main {"Linha Principal · referência comparativa".to_owned()} else {format!("Distância: {}",["Perto","Médio","Longe"][self.realities[idx].distance.min(2) as usize])}).color(MUTED));
+                            ui.label(egui::RichText::new(format!("Cor da estrela: {}",COLOR_NAMES[count.min(6)])).color(PALETTE[count.min(6)]));
+                            ui.label(egui::RichText::new("A estrela cresce, ganha pontas e muda de cor conforme os laços.").color(INK));
+                            ui.horizontal_wrapped(|ui|{
+                                if ui.button("Editar realidade").clicked(){self.begin_edit_reality();}
+                                if !self.realities[idx].main && ui.button("Excluir realidade").clicked(){self.confirm_delete=true;self.editing_reality=false;}
+                            });
+                            if self.confirm_delete {
+                                ui.colored_label(RED,format!("Excluir ‘{name}’ e todos os laços ligados a ela?").to_string());
+                                ui.horizontal(|ui|{
+                                    if ui.button("Sim, excluir").clicked(){self.delete_selected_reality();}
+                                    if ui.button("Cancelar").clicked(){self.confirm_delete=false;}
+                                });
+                            }
+                        }
                     }),
                     DetailTab::Timeline => Self::panel_frame(right,|ui| {
                         ui.heading(egui::RichText::new(format!("Linha do Tempo · {name}")).color(INK));
