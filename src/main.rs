@@ -491,17 +491,20 @@ impl App {
         self.keep_selected_visible(rect);
         rect
     }
-    fn black_bar(ui: &mut egui::Ui, title: &str, trailing: impl FnOnce(&mut egui::Ui)) {
-        egui::Frame::new().fill(INK).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+    fn black_bar(ui: &mut egui::Ui, title: &str, trailing: impl FnOnce(&mut egui::Ui)) -> f32 {
+        let response = egui::Frame::new().fill(INK).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.horizontal(|ui| { ui.label(egui::RichText::new(title).color(PALE).size(18.0).strong()); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing); });
         });
+        response.response.rect.height()
     }
     fn panel_frame<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)->R) -> R {
         egui::Frame::new().fill(BG).stroke(Stroke::new(2.0_f32,INK)).inner_margin(8.0).show(ui, add).inner
     }
-    fn creation_panel(&mut self, ui: &mut egui::Ui) {
-        Self::black_bar(ui,"Cria uma nova realidade",|_|{});
-        Self::panel_frame(ui, |ui| {
+    fn creation_panel(&mut self, ui: &mut egui::Ui) -> f32 {
+        let title_height = Self::black_bar(ui,"Cria uma nova realidade",|_|{});
+        let panel = egui::Frame::new().fill(BG).stroke(Stroke::new(2.0_f32,INK)).inner_margin(8.0).show(ui, |ui| {
+            let available_width = ui.available_width();
+            ui.set_min_width(available_width);
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing=Vec2::new(5.0,3.0);
                 let total=ui.available_width();
@@ -535,13 +538,17 @@ impl App {
                 });
             });
         });
+        title_height + panel.response.rect.height()
     }
-    fn details_panel(&mut self, ui: &mut egui::Ui) {
+    fn details_panel(&mut self, ui: &mut egui::Ui, matching_total_height: f32) {
         let idx=self.realities.iter().position(|r|r.id==self.selected).unwrap_or(0);
         let name=self.realities[idx].name.clone(); let event=self.realities[idx].event.clone();
         let (count,points,layers,_)=self.star_stats(self.selected);
         let order=match (layers,points) { (1,_)=>"simples",(2,_)=>"duplas",(3,_)=>"triplas",(4,_)=>"quádruplas",_=>"multicamadas" };
         Self::panel_frame(ui, |ui| {
+            // Match the full creation column height, including its black title bar.
+            // The frame adds 20 points of padding and outline around its content.
+            ui.set_min_height((matching_total_height - 20.0).max(120.0));
             ui.columns(2, |cols| {
                 let left=&mut cols[0];
                 left.label(egui::RichText::new("Descrição da Realidade").color(INK).size(22.0).strong().underline());
@@ -698,9 +705,14 @@ impl eframe::App for App {
             ui.add_space(8.0);
             let bottom_h=(ui.available_height()).max(180.0);let col_gap=10.0;let create_w=(available.x*0.51).max(280.0);let detail_w=(available.x-create_w-col_gap).max(260.0);
             ui.horizontal_top(|ui|{
-                ui.allocate_ui_with_layout(Vec2::new(create_w,bottom_h),egui::Layout::top_down(egui::Align::Min),|ui|{egui::ScrollArea::vertical().show(ui,|ui|self.creation_panel(ui));});
+                let mut creation_total_height = 0.0;
+                ui.allocate_ui_with_layout(Vec2::new(create_w,bottom_h),egui::Layout::top_down(egui::Align::Min),|ui|{
+                    egui::ScrollArea::vertical().id_salt("creation-panel-scroll").show(ui,|ui|creation_total_height=self.creation_panel(ui));
+                });
                 ui.add_space(col_gap);
-                ui.allocate_ui_with_layout(Vec2::new(detail_w,bottom_h),egui::Layout::top_down(egui::Align::Min),|ui|{egui::ScrollArea::vertical().show(ui,|ui|self.details_panel(ui));});
+                ui.allocate_ui_with_layout(Vec2::new(detail_w,bottom_h),egui::Layout::top_down(egui::Align::Min),|ui|{
+                    egui::ScrollArea::vertical().id_salt("details-panel-scroll").show(ui,|ui|self.details_panel(ui,creation_total_height));
+                });
             });
         });
         self.step_physics(dt,graph_rect);
